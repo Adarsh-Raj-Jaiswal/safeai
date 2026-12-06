@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service health</title>
+  <style>
+    :root {
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #202020;
+      background: #fafafa;
+      --border: #e3e3e3;
+      --muted: #666;
+      --bad: #b42318;
+      --bad-bg: #fef3f2;
+      --good: #067647;
+    }
+
+    body { margin: 0; }
+    main { max-width: 1080px; margin: 0 auto; padding: 32px 20px; }
+    h1 { margin: 0; font-size: 2rem; line-height: 1.2; }
+    .sub { margin: 6px 0 0; }
+    .sub, .muted { color: var(--muted); }
+    .bad { color: var(--bad); }
+    .good { color: var(--good); }
+
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 22px 0 16px; }
+    .card, .table-wrap { background: #fff; border: 1px solid var(--border); border-radius: 10px; }
+    .card { padding: 16px; }
+    .card h2 { margin: 0; font-size: 0.9rem; font-weight: 600; }
+    .value { margin: 4px 0; font-size: 1.8rem; line-height: 1.2; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .card .muted { margin: 0; font-size: 0.875rem; }
+    .card.alert { background: var(--bad-bg); border-color: var(--bad); }
+    .card.alert .value { color: var(--bad); }
+    .callout { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--bad); border-radius: 10px; background: var(--bad-bg); color: var(--bad); }
+
+    .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin: 18px 0 12px; }
+    label { display: grid; gap: 4px; font-size: 0.875rem; font-weight: 600; }
+    select, input, button { box-sizing: border-box; min-height: 38px; padding: 6px 9px; border: 1px solid #bdbdbd; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
+    button { padding-inline: 14px; cursor: pointer; }
+    button:hover { background: #f2f2f2; }
+    #status { margin: 0 0 12px; font-size: 0.875rem; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    thead { background: #f6f6f6; }
+    th:first-child { text-align: left; }
+    tbody th { font-weight: 600; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .worsening { background: var(--bad-bg); }
+
+    footer { margin-top: 18px; font-size: 0.875rem; }
+    footer p { margin: 0 0 10px; }
+    summary { cursor: pointer; }
+    details ul { margin: 8px 0 0; padding-left: 24px; }
+    details li + li { margin-top: 4px; }
+
+    @media (width < 720px) {
+      main { padding: 24px 14px; }
+      .cards { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Service health</h1>
+      <p class="sub" id="subtitle"></p>
+    </header>
+
+    <section class="cards" aria-label="Summary">
+      <article class="card">
+        <h2>Requests</h2>
+        <p class="value" id="requests">—</p>
+        <p class="muted" id="requests-detail"></p>
+      </article>
+      <article class="card">
+        <h2>Error rate</h2>
+        <p class="value" id="error-rate">—</p>
+        <p class="muted" id="error-detail"></p>
+      </article>
+      <article class="card" id="alert-card">
+        <h2>Needs a look</h2>
+        <p class="value" id="alert-service">—</p>
+        <p class="muted" id="alert-detail"></p>
+      </article>
+    </section>
+
+    <div id="callouts"></div>
+
+    <div class="filters" role="group" aria-label="Filters">
+      <label>Service
+        <select id="service" name="service" disabled><option value="">All services</option></select>
+      </label>
+      <label>From
+        <input id="from" name="from" type="date" disabled>
+      </label>
+      <label>To
+        <input id="to" name="to" type="date" disabled>
+      </label>
+      <button type="button" id="reset">Reset</button>
+    </div>
+    <p id="status" class="muted" role="status" hidden></p>
+
+    <div class="table-wrap" role="region" aria-label="Service metrics" tabindex="0">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Service</th>
+            <th scope="col">Days</th>
+            <th scope="col">Requests</th>
+            <th scope="col">Errors</th>
+            <th scope="col">Error rate</th>
+            <th scope="col">Δ7d</th>
+            <th scope="col">p95</th>
+            <th scope="col">Cost</th>
+          </tr>
+        </thead>
+        <tbody id="service-rows"></tbody>
+      </table>
+    </div>
+
+    <footer class="muted">
+      <p>Traffic drops ~45% on Saturdays and Sundays, so days are not comparable one-to-one — the Δ column always compares the last 7 days against the 7 before them.</p>
+      <details id="quality">
+        <summary id="quality-summary">Data quality</summary>
+        <ul id="quality-notes"></ul>
+      </details>
+    </footer>
+  </main>
+
+  <script>
+    const int = n => n == null ? '—' : n.toLocaleString('en-US');
+    const pct = x => x == null ? '—' : (x * 100).toFixed(2) + '%';
+    const ms = n => n == null ? '—' : Math.round(n).toLocaleString('en-US') + ' ms';
+    const usd = n => n == null ? '—' : '$' + n.toFixed(0);
+    const pp = n => n == null ? '—' : (n >= 0 ? '+' : '') + n.toFixed(2) + 'pp';
+
+    const byId = id => document.getElementById(id);
+    const setText = (id, text) => { byId(id).textContent = text; };
+    const serviceInput = byId('service');
+    const fromInput = byId('from');
+    const toInput = byId('to');
+    const fields = [serviceInput, fromInput, toInput];
+    const statusMessage = byId('status');
+    let activeRequest;
+    let worstService;
+
+    function textElement(tag, text, className = '') {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.className = className;
+      return element;
+    }
+
+    function byDelta(a, b) {
+      return (b.deltaPp ?? -Infinity) - (a.deltaPp ?? -Infinity) || a.service.localeCompare(b.service);
+    }
+
+    function renderRow(item, calendarDays) {
+      const row = document.createElement('tr');
+      row.classList.toggle('worsening', item.status === 'worsening');
+      const service = textElement('th', item.service);
+      service.scope = 'row';
+      const deltaClass = item.deltaPp >= 0.5 ? 'bad' : item.deltaPp <= -0.5 ? 'good' : 'muted';
+      row.append(
+        service,
+        textElement('td', `${item.daysShown}/${calendarDays}`),
+        textElement('td', int(item.requests)),
+        textElement('td', int(item.errors)),
+        textElement('td', pct(item.errorRate)),
+        textElement('td', pp(item.deltaPp), deltaClass),
+        textElement('td', ms(item.p95)),
+        textElement('td', usd(item.cost)),
+      );
+      return row;
+    }
+
+    function render(data, unfiltered) {
+      const { window: range, totals, services, callouts, notes } = data;
+      const { start, end, recentFrom } = range;
+      const calendarDays = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
+
+      if (unfiltered) {
+        // The API narrows its service rows, so keep the alert from the full view.
+        worstService = services.filter(item => item.status === 'worsening').sort(byDelta)[0];
+        serviceInput.replaceChildren(new Option('All services', ''),
+          ...services.map(item => new Option(item.service, item.service)));
+        for (const field of fields) field.disabled = false;
+      }
+      fromInput.min = toInput.min = start;
+      fromInput.max = toInput.max = end;
+
+      setText('subtitle', `${start} → ${end} · ${int(totals.days)} days · trend compares ${recentFrom} → ${end} against the 7 days before`);
+      setText('requests', int(totals.requests));
+      setText('requests-detail', `${int(totals.errors)} errors across ${int(totals.days)} days`);
+      setText('error-rate', pct(totals.errorRate));
+      setText('error-detail', `weighted p95 ${ms(totals.p95)} · ${usd(totals.cost)} spend`);
+
+      byId('alert-card').classList.toggle('alert', Boolean(worstService));
+      setText('alert-service', worstService?.service ?? 'Nothing');
+      setText('alert-detail', worstService
+        ? `${pct(worstService.priorRate)} → ${pct(worstService.recentRate)} errors, ${pp(worstService.deltaPp)} · p95 ${ms(worstService.p95)}`
+        : 'no service is regressing over 7 days');
+
+      byId('callouts').replaceChildren(...callouts.map(note => textElement('div', `⚠ ${note}`, 'callout')));
+      byId('service-rows').replaceChildren(...[...services].sort(byDelta).map(item => renderRow(item, calendarDays)));
+      setText('quality-summary', `Data quality — ${notes.length} things handled`);
+      byId('quality-notes').replaceChildren(...notes.map(note => textElement('li', note)));
+    }
+
+    async function refresh() {
+      activeRequest?.abort();
+      activeRequest = new AbortController();
+      const { signal } = activeRequest;
+      const params = new URLSearchParams();
+      for (const field of fields) {
+        if (field.value) params.set(field.name, field.value);
+      }
+      const query = params.toString();
+      statusMessage.textContent = 'Loading…';
+      statusMessage.hidden = false;
+
+      try {
+        const response = await fetch(query ? `/api/summary?${query}` : '/api/summary', { signal });
+        if (!response.ok) throw new Error(`Request failed (${response.status})`);
+        const data = await response.json();
+        if (signal.aborted) return;
+        render(data, !query);
+        statusMessage.hidden = true;
+      } catch {
+        if (!signal.aborted) statusMessage.textContent = 'Could not load the summary. Use Reset to try again.';
+      }
+    }
+
+    function resetFilters() {
+      for (const field of fields) field.value = '';
+      return refresh();
+    }
+
+    for (const field of fields) field.addEventListener('change', refresh);
+    byId('reset').addEventListener('click', resetFilters);
+    resetFilters();
+  </script>
+</body>
+</html>
